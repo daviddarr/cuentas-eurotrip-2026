@@ -258,13 +258,13 @@
         function val(v) { return '<b class="' + (show ? cls(c.m * v) : '') + '">' + (v ? sgn(show ? c.m * v : v, show) : '$0.00') + '</b>'; }
         var rows = '<div class="line"><span>Deuda neta</span>' + val(p.net) + '</div>' +
           '<div class="line"><span>Deuda diferida</span>' + val(p.defTotal) + '</div>';
-        if (next) rows += '<div class="line"><span>Pago mensual</span><b>' + money(Math.abs(next.cents)) + ' <small class="muted">/mes desde ' + mlabel(next.month) + '</small></b></div>';
+        if (next) rows += '<div class="line"><span>Mensualidad</span><b>' + money(Math.abs(next.cents)) + ' <small class="muted">/mes desde ' + mlabel(next.month) + '</small></b></div>';
         var runsHtml = p.sched.length ? '<details open><summary>Desglose de pagos mensuales</summary><ul class="mini">' + L.runs(p.sched).map(function (r) {
           return '<li><span>' + (r.n === 1 ? mlabel(r.from) : mlabel(r.from) + ' – ' + mlabel(r.to) + ' (' + r.n + ' meses)') + '</span><b>' + money(Math.abs(r.cents)) + (r.n > 1 ? ' /mes' : '') + '</b></li>';
         }).join('') + '</ul></details>' : '';
         var btns = '';
         if (p.net > 0) btns += '<button class="btn ok small" data-settle="' + p.debtor + '|' + p.creditor + '|net">✓ Saldar neta</button>';
-        if (next && next.cents > 0) btns += '<button class="btn ok small" data-settle="' + p.debtor + '|' + p.creditor + '|def">✓ Pago mensual</button>';
+        if (next && next.cents > 0) btns += '<button class="btn ok small" data-settle="' + p.debtor + '|' + p.creditor + '|def">✓ Pagar mensualidad</button>';
         return '<div class="card ' + (show ? (c.m > 0 ? 'in' : 'out') : '') + '">' +
           '<div class="who">' + title + '</div><div class="sub">' + sub + '</div>' +
           '<div class="amount ' + (show ? cls(c.m * tot) : '') + '">' + sgn(show ? c.m * tot : tot, show) + ' <small class="muted">total</small></div>' +
@@ -278,11 +278,34 @@
     }
     el.innerHTML = html + activityPanel();
   }
-  function imgBtn(ev) {
-    return ev.img ? ' <button class="btn ghost small" data-img="' + ev.id + '" data-title="' + esc(ev.type === 'settle' ? 'Comprobante de pago' : ev.desc) + '" title="Ver foto">📎</button>' : '';
+  // Nombre de un pago: para mensualidades, el/los meses que cubre (los pagos se aplican a los meses más antiguos primero)
+  function settleName(ev) {
+    if (!ev.deferred) return 'Pago de deuda neta';
+    var a = ev.fromId, b = ev.toId, owed = {}, before = 0, seen = false;
+    state.events.forEach(function (x) {
+      L.transfers(state.people, x).forEach(function (t) {
+        if (!t.deferred) return;
+        var sg = t.debtor === a && t.creditor === b ? 1 : (t.debtor === b && t.creditor === a ? -1 : 0);
+        if (!sg) return;
+        if (x.type === 'settle') { if (x === ev) seen = true; else if (!seen) before += -t.cents * sg; return; }
+        var n = x.msi, base = Math.floor(t.cents / n), rem = t.cents - base * n;
+        for (var k = 0; k < n; k++) { var m = L.addMonth(x.start, k); owed[m] = (owed[m] || 0) + sg * (base + (k < rem ? 1 : 0)); }
+      });
+    });
+    var lo = before, hi = before + ev.amount, cum = 0, hit = [];
+    Object.keys(owed).sort().forEach(function (m) {
+      if (owed[m] <= 0) return;
+      if (cum < hi && cum + owed[m] > lo) hit.push(m);
+      cum += owed[m];
+    });
+    if (!hit.length) return 'Mensualidad';
+    return hit.length === 1 ? 'Mensualidad ' + mlabel(hit[0]) : 'Mensualidades ' + mlabel(hit[0]) + ' a ' + mlabel(hit[hit.length - 1]);
+  }
+  function imgBtn(ev, add) {
+    return (ev.img || !add ? '' : ' <button class="btn ghost small" data-addimg="' + ev.id + '">＋📎 Foto</button>') + (ev.img ? ' <button class="btn ghost small" data-img="' + ev.id + '" data-title="' + esc(ev.type === 'settle' ? 'Comprobante de pago' : ev.desc) + '" title="Ver foto">📎</button> <button class="btn ghost small" data-addimg="' + ev.id + '">Cambiar foto</button>'.replace(add ? '' : / <button class="btn ghost small" data-addimg.*$/, '') : '');
   }
   function evLabel(ev) {
-    if (ev.type === 'settle') return (ev.deferred ? 'Pago mensual' : 'Pago') + ' de ' + name(ev.fromId) + ' a ' + name(ev.toId) + ' · ' + money(ev.amount);
+    if (ev.type === 'settle') return settleName(ev) + ' de ' + name(ev.fromId) + ' a ' + name(ev.toId) + ' · ' + money(ev.amount);
     return ev.desc + (ev.msi ? ' (' + ev.msi + ' MSI)' : '') + ' · ' + money(ev.amount);
   }
 
@@ -328,7 +351,7 @@
         sub = 'Pagó ' + name(ev.payerId) + ' · total ' + money(ev.amount) + ' · le toca a ' + name(t.debtor) + (g && g.members.length > 1 ? ' (y dependientes)' : '') + ' ' + money(t.cents) +
           (ev.msi ? ' · ' + ev.msi + ' MSI desde ' + mlabel(ev.start) : ' · en una sola exhibición');
       }
-      var title = ev.type === 'settle' ? (ev.deferred ? 'Pago mensual' : 'Pago de deuda neta') : ev.desc;
+      var title = ev.type === 'settle' ? settleName(ev) : ev.desc;
       return '<tr><td class="nowrap">' + fmtDate(ev.date) + '</td><td><b>' + esc(title) + '</b>' + (ev.msi ? '<span class="tag">MSI</span>' : '') + imgBtn(ev) + '<div class="muted">' + esc(sub) + '</div></td>' +
         '<td class="num ' + (d >= 0 ? 'neg' : 'pos') + '">' + (d >= 0 ? '+' : '−') + money(Math.abs(d)) + '</td><td class="num"><b>' + money(run) + '</b></td></tr>';
     });
@@ -349,7 +372,7 @@
     if (owed <= 0) return;
     var amt = def ? p.sched[0].cents : owed;
     ui.settle = { debtor: a[0], creditor: a[1], deferred: def };
-    $('settleTitle').textContent = def ? 'Registrar pago mensual' : 'Saldar deuda neta';
+    $('settleTitle').textContent = def ? 'Registrar mensualidad' : 'Saldar deuda neta';
     $('settleText').innerHTML = '<b>' + esc(name(a[0])) + '</b> le debe <b>' + money(owed) + '</b> ' + (def ? 'diferidos ' : '') + 'a <b>' + esc(name(a[1])) + '</b>.' +
       (def ? '<br>Próxima mensualidad: <b>' + money(amt) + '</b>' : '');
     $('settleAmount').value = (amt / 100).toFixed(2);
@@ -366,7 +389,7 @@
       var ev = { id: sid, type: 'settle', date: today(), ts: Date.now(), fromId: s.debtor, toId: s.creditor, amount: amt, deferred: s.deferred };
       if (hasImg) ev.img = true;
       state.events.push(ev);
-      act('registró un pago' + (s.deferred ? ' mensual' : '') + ' de ' + name(s.debtor) + ' a ' + name(s.creditor) + ' por ' + money(amt) + (hasImg ? ' 📎' : ''));
+      act('registró ' + (s.deferred ? 'una mensualidad' : 'un pago') + ' de ' + name(s.debtor) + ' a ' + name(s.creditor) + ' por ' + money(amt) + (hasImg ? ' 📎' : ''));
       save(); render(); toast('Pago registrado ✓');
     });
   });
@@ -483,13 +506,13 @@
     var evs = state.events.slice().sort(function (a, b) { return (b.date + b.id).localeCompare(a.date + a.id); });
     el.innerHTML = '<div class="panel"><h2>Historial</h2><ul class="list">' + evs.map(function (ev) {
       if (ev.type === 'settle') {
-        return '<li class="ev"><div><div class="title">✅ ' + (ev.deferred ? 'Pago mensual: ' : 'Pago: ') + esc(name(ev.fromId)) + ' → ' + esc(name(ev.toId)) + '</div><div class="muted">' + fmtDate(ev.date) + (ev.deferred ? ' · Deuda diferida' : ' · Deuda neta') + '</div></div>' +
-          '<div><b class="pos">' + money(ev.amount) + '</b>' + imgBtn(ev) + ' <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
+        return '<li class="ev"><div><div class="title">✅ ' + (ev.deferred ? settleName(ev) + ': ' : 'Pago: ') + esc(name(ev.fromId)) + ' → ' + esc(name(ev.toId)) + '</div><div class="muted">' + fmtDate(ev.date) + (ev.deferred ? ' · Deuda diferida' : ' · Deuda neta') + '</div></div>' +
+          '<div><b class="pos">' + money(ev.amount) + '</b>' + imgBtn(ev, true) + ' <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
       }
       var groups = L.byOwner(state.people, ev);
       var detail = groups.map(function (g) { return esc(name(g.owner)) + (g.members.length > 1 ? ' (+dep.)' : '') + ' ' + money(g.cents); }).join(' · ');
       return '<li class="ev"><div><div class="title">' + esc(ev.desc) + (ev.msi ? '<span class="tag">' + ev.msi + ' MSI desde ' + mlabel(ev.start) + '</span>' : '') + '</div><div class="muted">' + fmtDate(ev.date) + ' · Pagó ' + esc(name(ev.payerId)) + (ev.includePayer ? '' : ' (sin incluirse)') + '</div><div class="muted">' + detail + '</div></div>' +
-        '<div><b>' + money(ev.amount) + '</b>' + imgBtn(ev) + ' <button class="btn ghost small" data-edit="' + ev.id + '">Editar</button> <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
+        '<div><b>' + money(ev.amount) + '</b>' + imgBtn(ev, true) + ' <button class="btn ghost small" data-edit="' + ev.id + '">Editar</button> <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
     }).join('') + '</ul></div>';
   }
   $('tab-historial').addEventListener('click', function (e) {
@@ -499,6 +522,16 @@
       if (gone) act('eliminó ' + (gone.type === 'settle' ? 'un pago de ' + name(gone.fromId) + ' a ' + name(gone.toId) : '"' + gone.desc + '"') + ' (' + money(gone.amount) + ')');
       if (gone && gone.img) delImg(gone.id);
       state.events = state.events.filter(function (x) { return x.id !== d.dataset.del; }); save(); renderHist(); toast('Eliminado');
+    }
+    var ai = e.target.closest('[data-addimg]');
+    if (ai) {
+      var inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+      inp.onchange = function () {
+        var ev2 = state.events.find(function (x) { return x.id === ai.dataset.addimg; });
+        if (!ev2 || !inp.files[0]) return;
+        withImage(ev2.id, inp.files[0], function (ok) { if (!ok) return; ev2.img = true; act('agregó una foto a ' + (ev2.type === 'settle' ? settleName(ev2) : '"' + ev2.desc + '"')); save(); renderHist(); toast('Foto guardada ✓'); });
+      };
+      inp.click();
     }
     var ed = e.target.closest('[data-edit]'); if (ed) { ui.editing = ed.dataset.edit; show('nuevo'); }
   });
