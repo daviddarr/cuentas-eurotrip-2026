@@ -62,7 +62,10 @@
   var lastSig = null, started = false;
   function pull() {
     if (!remote || inflight) return;
-    fetch(DB + '.json?t=' + Date.now()).then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (raw) {
+    // Se piden solo people/events/log (las fotos viven en /images y se bajan únicamente al abrirlas)
+    Promise.all(['people', 'events', 'log'].map(function (k) {
+      return fetch(DB + '/' + k + '.json?t=' + Date.now()).then(function (r) { if (!r.ok) throw 0; return r.json(); });
+    })).then(function (a) { return { people: a[0], events: a[1], log: a[2] }; }).then(function (raw) {
       if (inflight) return;
       setOnline(true);
       var sig = JSON.stringify(raw || {});
@@ -94,6 +97,63 @@
     try { localStorage.setItem('cc-me', me); } catch (e) {}
     renderBanner();
   });
+  // ---------- Fotos / comprobantes ----------
+  // Se reducen a ~1400px JPEG (~100-200 KB) y se guardan aparte en /images/<id> (o en el navegador en modo local)
+  var imgCache = {};
+  function compress(file) {
+    return new Promise(function (res, rej) {
+      var r = new FileReader();
+      r.onerror = rej;
+      r.onload = function () {
+        var im = new Image();
+        im.onerror = rej;
+        im.onload = function () {
+          var s = Math.min(1, 1400 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+          c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
+          var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+          res(c.toDataURL('image/jpeg', 0.72));
+        };
+        im.src = r.result;
+      };
+      r.readAsDataURL(file);
+    });
+  }
+  function putImg(id, file) {
+    return compress(file).then(function (url) {
+      imgCache[id] = url;
+      if (!remote) { localStorage.setItem('cc-img-' + id, url); return; }
+      return fetch(DB + '/images/' + id + '.json', { method: 'PUT', body: JSON.stringify(url) }).then(function (r) { if (!r.ok) throw 0; });
+    });
+  }
+  function getImg(id) {
+    if (imgCache[id]) return Promise.resolve(imgCache[id]);
+    if (!remote) { var u = localStorage.getItem('cc-img-' + id); return u ? Promise.resolve(u) : Promise.reject(); }
+    return fetch(DB + '/images/' + id + '.json').then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (u) { if (!u) throw 0; imgCache[id] = u; return u; });
+  }
+  function delImg(id) {
+    delete imgCache[id];
+    if (!remote) { try { localStorage.removeItem('cc-img-' + id); } catch (e) {} return; }
+    fetch(DB + '/images/' + id + '.json', { method: 'DELETE' }).catch(function () {});
+  }
+  // Sube la foto (si hay) y avisa con true/false si quedó guardada
+  function withImage(id, file, cb) {
+    if (!file) return cb(false);
+    toast('Subiendo foto…');
+    putImg(id, file).then(function () { cb(true); }).catch(function () { toast('⚠ No se pudo subir la foto; el movimiento se guardó sin ella'); cb(false); });
+  }
+  function openImg(id, title) {
+    $('imgTitle').textContent = title || 'Comprobante';
+    $('imgBody').innerHTML = '<p class="muted">Cargando…</p>';
+    $('imgDialog').showModal();
+    getImg(id).then(function (u) { $('imgBody').innerHTML = '<img src="' + u + '" alt="Comprobante" style="max-width:100%;max-height:70vh;border-radius:8px">'; })
+      .catch(function () { $('imgBody').innerHTML = '<p class="muted">No se pudo cargar la foto.</p>'; });
+  }
+  $('imgClose').onclick = function () { $('imgDialog').close(); };
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-img]');
+    if (b) { e.preventDefault(); openImg(b.dataset.img, b.dataset.title); }
+  });
+
   // Registro de actividad ("Últimos movimientos")
   function act(text) { state.log.push({ id: uid(), ts: Date.now(), who: me || 'Alguien', text: text }); }
   function ago(ts) {
@@ -218,6 +278,9 @@
     }
     el.innerHTML = html + activityPanel();
   }
+  function imgBtn(ev) {
+    return ev.img ? ' <button class="btn ghost small" data-img="' + ev.id + '" data-title="' + esc(ev.type === 'settle' ? 'Comprobante de pago' : ev.desc) + '" title="Ver foto">📎</button>' : '';
+  }
   function evLabel(ev) {
     if (ev.type === 'settle') return (ev.deferred ? 'Pago mensual' : 'Pago') + ' de ' + name(ev.fromId) + ' a ' + name(ev.toId) + ' · ' + money(ev.amount);
     return ev.desc + (ev.msi ? ' (' + ev.msi + ' MSI)' : '') + ' · ' + money(ev.amount);
@@ -266,7 +329,7 @@
           (ev.msi ? ' · ' + ev.msi + ' MSI desde ' + mlabel(ev.start) : ' · en una sola exhibición');
       }
       var title = ev.type === 'settle' ? (ev.deferred ? 'Pago mensual' : 'Pago de deuda neta') : ev.desc;
-      return '<tr><td class="nowrap">' + fmtDate(ev.date) + '</td><td><b>' + esc(title) + '</b>' + (ev.msi ? '<span class="tag">MSI</span>' : '') + '<div class="muted">' + esc(sub) + '</div></td>' +
+      return '<tr><td class="nowrap">' + fmtDate(ev.date) + '</td><td><b>' + esc(title) + '</b>' + (ev.msi ? '<span class="tag">MSI</span>' : '') + imgBtn(ev) + '<div class="muted">' + esc(sub) + '</div></td>' +
         '<td class="num ' + (d >= 0 ? 'neg' : 'pos') + '">' + (d >= 0 ? '+' : '−') + money(Math.abs(d)) + '</td><td class="num"><b>' + money(run) + '</b></td></tr>';
     });
     $('detailTitle').textContent = name(p.debtor) + ' ↔ ' + name(p.creditor);
@@ -291,15 +354,21 @@
       (def ? '<br>Próxima mensualidad: <b>' + money(amt) + '</b>' : '');
     $('settleAmount').value = (amt / 100).toFixed(2);
     $('settleAmount').max = (owed / 100).toFixed(2);
+    $('settleFile').value = '';
     $('settleDialog').showModal();
   }
   $('settleCancel').onclick = function () { $('settleDialog').close(); };
   $('settleForm').addEventListener('submit', function () {
     var s = ui.settle, amt = toCents($('settleAmount').value);
     if (!s || !(amt > 0)) return;
-    state.events.push({ id: uid(), type: 'settle', date: today(), ts: Date.now(), fromId: s.debtor, toId: s.creditor, amount: amt, deferred: s.deferred });
-    act('registró un pago' + (s.deferred ? ' mensual' : '') + ' de ' + name(s.debtor) + ' a ' + name(s.creditor) + ' por ' + money(amt));
-    save(); render(); toast('Pago registrado ✓');
+    var sid = uid(), file = $('settleFile').files[0];
+    withImage(sid, file, function (hasImg) {
+      var ev = { id: sid, type: 'settle', date: today(), ts: Date.now(), fromId: s.debtor, toId: s.creditor, amount: amt, deferred: s.deferred };
+      if (hasImg) ev.img = true;
+      state.events.push(ev);
+      act('registró un pago' + (s.deferred ? ' mensual' : '') + ' de ' + name(s.debtor) + ' a ' + name(s.creditor) + ' por ' + money(amt) + (hasImg ? ' 📎' : ''));
+      save(); render(); toast('Pago registrado ✓');
+    });
   });
 
   // ---------- NUEVO PAGO ----------
@@ -325,6 +394,8 @@
       '<label>Primera mensualidad<select id="eStart">' + startOptions(d.start || d.date.slice(0, 7)) + '</select></label></div>' +
       '<div class="row" style="justify-content:space-between;margin-bottom:0"><label style="margin:0">¿A quiénes se reparte?</label><span style="flex:none"><button type="button" class="btn ghost small" id="eAll">Todos</button> <button type="button" class="btn ghost small" id="eNone">Ninguno</button></span></div>' +
       '<div class="checks" id="eParts"></div>' +
+      '<label>📎 Foto o comprobante (opcional)<input type="file" id="eFile" accept="image/*"></label>' +
+      (ev && ev.img ? '<label class="switch"><input type="checkbox" id="eImgDel"> Quitar la foto actual (si eliges otra, reemplaza a la actual)</label>' : '') +
       '<div class="preview" id="ePreview"></div>' +
       '<div class="row end">' + (ev ? '<button type="button" class="btn ghost" id="eCancel">Cancelar</button>' : '') + '<button class="btn primary" type="submit">' + (ev ? 'Guardar cambios' : 'Registrar pago') + '</button></div></form>';
     el._sel = d.participants.slice();
@@ -384,12 +455,24 @@
     if (!f.desc || f.amount <= 0) return;
     if (!f.msi) { delete f.msi; delete f.start; }
     if (!L.shares(f).length) { toast('Elige al menos a una persona para repartir'); return; }
+    var file = $('eFile').files[0], delBox = $('eImgDel'), btn = e.target.querySelector('button[type=submit]');
+    if (btn) btn.disabled = true;
     if (ui.editing) {
       var ev = state.events.find(function (x) { return x.id === ui.editing; });
-      delete ev.msi; delete ev.start; Object.assign(ev, f); ui.editing = null; act('editó "' + f.desc + '" (' + money(f.amount) + ')'); save(); toast('Pago actualizado ✓'); show('historial');
+      var removeOld = delBox && delBox.checked && !file;
+      withImage(ev.id, file, function (hasImg) {
+        delete ev.msi; delete ev.start; Object.assign(ev, f);
+        if (hasImg) ev.img = true;
+        if (removeOld && ev.img) { delete ev.img; delImg(ev.id); }
+        ui.editing = null; act('editó "' + f.desc + '" (' + money(f.amount) + ')'); save(); toast('Pago actualizado ✓'); show('historial');
+      });
     } else {
-      f.id = uid(); f.type = 'expense'; f.ts = Date.now(); state.events.push(f);
-      act('registró "' + f.desc + '" por ' + money(f.amount) + ', pagó ' + name(f.payerId) + (f.msi ? ' a ' + f.msi + ' MSI' : '')); save(); toast('Pago registrado ✓'); renderForm();
+      f.id = uid(); f.type = 'expense'; f.ts = Date.now();
+      withImage(f.id, file, function (hasImg) {
+        if (hasImg) f.img = true;
+        state.events.push(f);
+        act('registró "' + f.desc + '" por ' + money(f.amount) + ', pagó ' + name(f.payerId) + (f.msi ? ' a ' + f.msi + ' MSI' : '') + (hasImg ? ' 📎' : '')); save(); toast('Pago registrado ✓'); renderForm();
+      });
     }
   });
 
@@ -401,12 +484,12 @@
     el.innerHTML = '<div class="panel"><h2>Historial</h2><ul class="list">' + evs.map(function (ev) {
       if (ev.type === 'settle') {
         return '<li class="ev"><div><div class="title">✅ ' + (ev.deferred ? 'Pago mensual: ' : 'Pago: ') + esc(name(ev.fromId)) + ' → ' + esc(name(ev.toId)) + '</div><div class="muted">' + fmtDate(ev.date) + (ev.deferred ? ' · Deuda diferida' : ' · Deuda neta') + '</div></div>' +
-          '<div><b class="pos">' + money(ev.amount) + '</b> <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
+          '<div><b class="pos">' + money(ev.amount) + '</b>' + imgBtn(ev) + ' <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
       }
       var groups = L.byOwner(state.people, ev);
       var detail = groups.map(function (g) { return esc(name(g.owner)) + (g.members.length > 1 ? ' (+dep.)' : '') + ' ' + money(g.cents); }).join(' · ');
       return '<li class="ev"><div><div class="title">' + esc(ev.desc) + (ev.msi ? '<span class="tag">' + ev.msi + ' MSI desde ' + mlabel(ev.start) + '</span>' : '') + '</div><div class="muted">' + fmtDate(ev.date) + ' · Pagó ' + esc(name(ev.payerId)) + (ev.includePayer ? '' : ' (sin incluirse)') + '</div><div class="muted">' + detail + '</div></div>' +
-        '<div><b>' + money(ev.amount) + '</b> <button class="btn ghost small" data-edit="' + ev.id + '">Editar</button> <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
+        '<div><b>' + money(ev.amount) + '</b>' + imgBtn(ev) + ' <button class="btn ghost small" data-edit="' + ev.id + '">Editar</button> <button class="btn danger small" data-del="' + ev.id + '">Eliminar</button></div></li>';
     }).join('') + '</ul></div>';
   }
   $('tab-historial').addEventListener('click', function (e) {
@@ -414,6 +497,7 @@
     if (d && confirm('¿Eliminar este movimiento? Los saldos se recalcularán.')) {
       var gone = state.events.find(function (x) { return x.id === d.dataset.del; });
       if (gone) act('eliminó ' + (gone.type === 'settle' ? 'un pago de ' + name(gone.fromId) + ' a ' + name(gone.toId) : '"' + gone.desc + '"') + ' (' + money(gone.amount) + ')');
+      if (gone && gone.img) delImg(gone.id);
       state.events = state.events.filter(function (x) { return x.id !== d.dataset.del; }); save(); renderHist(); toast('Eliminado');
     }
     var ed = e.target.closest('[data-edit]'); if (ed) { ui.editing = ed.dataset.edit; show('nuevo'); }
