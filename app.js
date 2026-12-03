@@ -189,7 +189,7 @@
     } else {
       html += '<div class="cards">' + cards.map(function (c) {
         var p = c.p, show = !!ui.who;
-        var hist = L.pairHistory(state, p.debtor, p.creditor).slice().reverse().slice(0, 6);
+        var hist = pairEvents(p).reverse().slice(0, 5);
         var title = show ? esc(name(ui.who)) + ' → ' + esc(name(c.other)) : esc(name(p.debtor)) + ' → ' + esc(name(p.creditor));
         var sub = show ? (c.m > 0 ? esc(name(c.other)) + ' le debe a ' + esc(name(ui.who)) : esc(name(ui.who)) + ' le debe a ' + esc(name(c.other)))
                        : esc(name(p.debtor)) + ' le debe a ' + esc(name(p.creditor));
@@ -210,7 +210,10 @@
           '<div class="amount ' + (show ? cls(c.m * tot) : '') + '">' + sgn(show ? c.m * tot : tot, show) + ' <small class="muted">total</small></div>' +
           rows + runsHtml +
           '<div class="actions">' + btns + '</div>' +
-          '<details><summary>Ver movimientos</summary><ul class="mini">' + hist.map(function (ev) { return '<li><span>' + esc(evLabel(ev)) + '</span><span class="muted">' + fmtDate(ev.date) + '</span></li>'; }).join('') + '</ul></details></div>';
+          '<details><summary>Ver movimientos</summary><ul class="mini">' + hist.map(function (ev) {
+            var d = pairDelta(ev, p);
+            return '<li><span>' + esc(evLabel(ev)) + '</span><span class="muted">' + fmtDate(ev.date) + ' · ' + (d >= 0 ? '▲ ' : '▼ ') + money(Math.abs(d)) + '</span></li>';
+          }).join('') + '</ul><button class="btn ghost small" data-detail="' + p.debtor + '|' + p.creditor + '" style="margin-top:8px">Ver detalle</button></details></div>';
       }).join('') + '</div>';
     }
     el.innerHTML = html + activityPanel();
@@ -228,7 +231,52 @@
     var f = e.target.closest('[data-filter]'); if (f) { ui.filter = f.dataset.filter; renderDash(); }
     var g = e.target.closest('[data-go]'); if (g) show(g.dataset.go);
     var s = e.target.closest('[data-settle]'); if (s) openSettle(s.dataset.settle.split('|'));
+    var dt = e.target.closest('[data-detail]'); if (dt) openDetail(dt.dataset.detail.split('|'));
   });
+
+  // Movimientos de un par, del más antiguo al más reciente (por fecha del movimiento)
+  function pairEvents(p) {
+    return L.pairHistory(state, p.debtor, p.creditor).map(function (ev, i) { return { ev: ev, i: i }; }).sort(function (a, b) {
+      return a.ev.date.localeCompare(b.ev.date) || (a.ev.ts || 0) - (b.ev.ts || 0) || a.i - b.i;
+    }).map(function (x) { return x.ev; });
+  }
+  // Cuánto sube (+) o baja (-) la deuda "deudor -> acreedor" del par por este movimiento
+  function pairDelta(ev, p) {
+    var d = 0;
+    L.transfers(state.people, ev).forEach(function (t) {
+      if (t.debtor === p.debtor && t.creditor === p.creditor) d += t.cents;
+      else if (t.debtor === p.creditor && t.creditor === p.debtor) d -= t.cents;
+    });
+    return d;
+  }
+  // Estado de cuenta entre dos personas, movimiento por movimiento
+  function openDetail(a) {
+    var p = L.pairs(state).find(function (x) { return x.debtor === a[0] && x.creditor === a[1]; });
+    if (!p) return;
+    var run = 0;
+    var rows = pairEvents(p).map(function (ev) {
+      var d = pairDelta(ev, p), sub;
+      run += d;
+      if (ev.type === 'settle') {
+        sub = name(ev.fromId) + ' pagó ' + money(ev.amount) + ' a ' + name(ev.toId) + (ev.deferred ? ' (mensualidad)' : ' (deuda neta)');
+      } else {
+        var t = L.transfers(state.people, ev).filter(function (x) { return (x.debtor === p.debtor && x.creditor === p.creditor) || (x.debtor === p.creditor && x.creditor === p.debtor); })[0];
+        var g = L.byOwner(state.people, ev).filter(function (x) { return x.owner === t.debtor; })[0];
+        sub = 'Pagó ' + name(ev.payerId) + ' · total ' + money(ev.amount) + ' · le toca a ' + name(t.debtor) + (g && g.members.length > 1 ? ' (y dependientes)' : '') + ' ' + money(t.cents) +
+          (ev.msi ? ' · ' + ev.msi + ' MSI desde ' + mlabel(ev.start) : ' · en una sola exhibición');
+      }
+      var title = ev.type === 'settle' ? (ev.deferred ? 'Pago mensual' : 'Pago de deuda neta') : ev.desc;
+      return '<tr><td class="nowrap">' + fmtDate(ev.date) + '</td><td><b>' + esc(title) + '</b>' + (ev.msi ? '<span class="tag">MSI</span>' : '') + '<div class="muted">' + esc(sub) + '</div></td>' +
+        '<td class="num ' + (d >= 0 ? 'neg' : 'pos') + '">' + (d >= 0 ? '+' : '−') + money(Math.abs(d)) + '</td><td class="num"><b>' + money(run) + '</b></td></tr>';
+    });
+    $('detailTitle').textContent = name(p.debtor) + ' ↔ ' + name(p.creditor);
+    $('detailBody').innerHTML = '<p>Saldo actual: <b>' + esc(name(p.debtor)) + ' le debe ' + money(run) + ' a ' + esc(name(p.creditor)) + '</b>' +
+      '<br><span class="muted">Deuda neta ' + money(p.net) + ' · Deuda diferida (MSI) ' + money(p.defTotal) + '</span></p>' +
+      '<div class="tablewrap"><table class="ledger"><thead><tr><th>Fecha</th><th>Movimiento</th><th class="num">Efecto</th><th class="num">Saldo</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>' +
+      '<p class="muted">Efecto en rojo: sube lo que ' + esc(name(p.debtor)) + ' le debe a ' + esc(name(p.creditor)) + '. En verde: lo baja.</p>';
+    $('detailDialog').showModal();
+  }
+  $('detailClose').onclick = function () { $('detailDialog').close(); };
 
   // saldar (neta) o registrar pago mensual (diferida)
   function openSettle(a) {

@@ -96,3 +96,13 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 
 .banner { background: var(--primary-soft); color: var(--primary); font-size: 13px; font-weight: 600; padding: 6px 20px; margin: 0 -20px; }
 .banner a { color: var(--primary); }
+
+/* estado de cuenta entre dos personas */
+dialog.wide { width: min(760px, 96vw); max-height: 90vh; overflow: auto; }
+.tablewrap { overflow-x: auto; margin: 10px 0; }
+.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ledger th { text-align: left; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px; border-bottom: 2px solid var(--line); }
+.ledger td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ledger .num { text-align: right; white-space: nowrap; }
+.ledger .nowrap { white-space: nowrap; }
+.ledger .muted { margin-top: 2px; }
