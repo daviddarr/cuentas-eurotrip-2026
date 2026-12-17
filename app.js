@@ -237,6 +237,7 @@
       html += '<div class="stats"><div class="stat"><span>Le deben a ' + esc(name(ui.who)) + '</span><b class="pos">' + money(tIn) + '</b><small class="muted">' + money(dIn) + ' diferidos</small></div>' +
         '<div class="stat"><span>' + esc(name(ui.who)) + ' debe</span><b class="neg">' + money(tOut) + '</b><small class="muted">' + money(dOut) + ' diferidos</small></div>' +
         '<div class="stat"><span>Balance</span><b class="' + (tIn - tOut >= 0 ? 'pos' : 'neg') + '">' + money(tIn - tOut) + '</b></div></div>';
+      if (dOut > 0) html += '<button class="btn ghost small" data-months="person:' + ui.who + '" style="margin-bottom:10px">📅 Ver mis pagos mensuales por mes</button>';
       html += '<div class="chips" style="margin-bottom:14px">' + [['all', 'Todas'], ['in', 'Me deben'], ['out', 'Debo']].map(function (f) {
         return '<button class="chip' + (ui.filter === f[0] ? ' on' : '') + '" data-filter="' + f[0] + '">' + f[1] + '</button>';
       }).join('') + '</div>';
@@ -261,7 +262,7 @@
         if (next) rows += '<div class="line"><span>Mensualidad</span><b>' + money(Math.abs(next.cents)) + ' <small class="muted">/mes desde ' + mlabel(next.month) + '</small></b></div>';
         var runsHtml = p.sched.length ? '<details open><summary>Desglose de pagos mensuales</summary><ul class="mini">' + L.runs(p.sched).map(function (r) {
           return '<li><span>' + (r.n === 1 ? mlabel(r.from) : mlabel(r.from) + ' – ' + mlabel(r.to) + ' (' + r.n + ' meses)') + '</span><b>' + money(Math.abs(r.cents)) + (r.n > 1 ? ' /mes' : '') + '</b></li>';
-        }).join('') + '</ul></details>' : '';
+        }).join('') + '</ul><button class="btn ghost small" data-months="' + p.debtor + '|' + p.creditor + '" style="margin-top:8px">Ver conceptos por mes</button></details>' : '';
         var btns = '';
         if (p.net > 0) btns += '<button class="btn ok small" data-settle="' + p.debtor + '|' + p.creditor + '|net">✓ Saldar neta</button>';
         if (next && next.cents > 0) btns += '<button class="btn ok small" data-settle="' + p.debtor + '|' + p.creditor + '|def">✓ Pagar mensualidad</button>';
@@ -318,6 +319,7 @@
     var g = e.target.closest('[data-go]'); if (g) show(g.dataset.go);
     var s = e.target.closest('[data-settle]'); if (s) openSettle(s.dataset.settle.split('|'));
     var dt = e.target.closest('[data-detail]'); if (dt) openDetail(dt.dataset.detail.split('|'));
+    var mo = e.target.closest('[data-months]'); if (mo) openMonths(mo.dataset.months);
   });
 
   // Movimientos de un par, del más antiguo al más reciente (por fecha del movimiento)
@@ -334,6 +336,66 @@
       else if (t.debtor === p.creditor && t.creditor === p.debtor) d -= t.cents;
     });
     return d;
+  }
+  // Desglose de mensualidades: qué compras a MSI forman lo que toca pagar cada mes
+  function monthIdx(start, m) { var a = start.split('-'), b = m.split('-'); return (+b[0] * 12 + +b[1]) - (+a[0] * 12 + +a[1]); }
+  // Conceptos del mes m en el par (a debe a b). cents > 0 = a debe a b
+  function monthConcepts(a, b, m) {
+    var out = [];
+    state.events.forEach(function (ev) {
+      if (ev.type === 'settle' || !ev.msi || !ev.start) return;
+      var k = monthIdx(ev.start, m); if (k < 0 || k >= ev.msi) return;
+      var cents = 0;
+      L.transfers(state.people, ev).forEach(function (t) {
+        if (!t.deferred) return;
+        var sg = t.debtor === a && t.creditor === b ? 1 : (t.debtor === b && t.creditor === a ? -1 : 0);
+        if (!sg) return;
+        var base = Math.floor(t.cents / ev.msi), rem = t.cents - base * ev.msi;
+        cents += sg * (base + (k < rem ? 1 : 0));
+      });
+      if (cents) out.push({ desc: ev.desc, k: k + 1, n: ev.msi, cents: cents });
+    });
+    return out;
+  }
+  function monthLines(p, month, cents) {
+    var cs = monthConcepts(p.debtor, p.creditor, month), gross = 0;
+    var li = cs.map(function (c) {
+      gross += c.cents;
+      return '<li><span>' + esc(c.desc) + ' <span class="muted">· mensualidad ' + c.k + ' de ' + c.n + '</span></span><b>' + (c.cents < 0 ? '−' : '') + money(Math.abs(c.cents)) + '</b></li>';
+    });
+    if (cents !== gross) li.push('<li><span class="muted">Pagos ya registrados (se aplican a los meses más antiguos)</span><b class="pos">' + (cents - gross < 0 ? '−' : '+') + money(Math.abs(cents - gross)) + '</b></li>');
+    return '<ul class="mini">' + li.join('') + '</ul>';
+  }
+  function openMonths(arg) {
+    var pr = L.pairs(state), html = '', title, first = true;
+    if (arg.indexOf('person:') === 0) {
+      var id = arg.slice(7), mine = pr.filter(function (p) { return p.debtor === id && p.sched.length; }), months = {};
+      mine.forEach(function (p) { p.sched.forEach(function (x) { months[x.month] = (months[x.month] || 0) + x.cents; }); });
+      title = 'Pagos mensuales de ' + name(id);
+      Object.keys(months).sort().forEach(function (m) {
+        html += '<details' + (first ? ' open' : '') + ' style="margin-bottom:10px"><summary><b>' + mlabel(m) + '</b> — ' + money(months[m]) + '</summary>';
+        first = false;
+        mine.forEach(function (p) {
+          var x = p.sched.filter(function (y) { return y.month === m; })[0];
+          if (!x) return;
+          html += '<div style="margin:8px 0 2px"><b>A ' + esc(name(p.creditor)) + '</b> · ' + money(x.cents) + '</div>' + monthLines(p, m, x.cents);
+        });
+        html += '</details>';
+      });
+      if (!html) html = '<p class="muted">No hay mensualidades pendientes.</p>';
+      html += '<p class="muted">Cada mes suma todas las compras a MSI que le tocan a ' + esc(name(id)) + ', separadas por a quién se le debe.</p>';
+    } else {
+      var a = arg.split('|'), p = pr.find(function (x) { return x.debtor === a[0] && x.creditor === a[1]; });
+      if (!p) return;
+      title = name(p.debtor) + ' → ' + name(p.creditor) + ': mensualidades';
+      p.sched.forEach(function (x) {
+        html += '<details' + (first ? ' open' : '') + ' style="margin-bottom:10px"><summary><b>' + mlabel(x.month) + '</b> — ' + money(x.cents) + '</summary>' + monthLines(p, x.month, x.cents) + '</details>';
+        first = false;
+      });
+    }
+    $('detailTitle').textContent = title;
+    $('detailBody').innerHTML = html;
+    $('detailDialog').showModal();
   }
   // Estado de cuenta entre dos personas, movimiento por movimiento
   function openDetail(a) {
